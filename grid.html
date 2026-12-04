@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Availability</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; color: #111; background: #fff; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; user-select: none; -webkit-user-select: none; }
+  th { font-size: 12px; font-weight: normal; padding: 2px 6px; white-space: nowrap; }
+  td { width: 48px; min-width: 48px; height: 24px; border: 1px solid #bbb; }
+  td:focus { outline: 2px solid #1565c0; outline-offset: -2px; }
+  /* Only the cells block scrolling, so the labels can still be used to scroll on a phone. */
+  #mine td { touch-action: none; cursor: pointer; }
+  #mine td.on { background: #2e7d32; }
+  button { font-size: 16px; padding: 8px 16px; margin: 12px 8px 12px 0; }
+</style>
+</head>
+<body>
+<h1 id="title">Loading…</h1>
+<p>Drag across the times you are free, then press Save. With a keyboard, Tab to a cell and press Space.</p>
+<div class="wrap"><table id="mine"></table></div>
+<button id="save" type="button">Save</button><span id="status" role="status"></span>
+<p id="cal"></p>
+<h2>Group availability</h2>
+<p>Darker means more people are free. Select a cell to see who.</p>
+<div class="wrap"><table id="group"></table></div>
+<p id="who" role="status"></p>
+<p id="stale"></p>
+<script>
+const $ = id => document.getElementById(id);
+const api = location.pathname.replace("/grid/", "/api/grid/") + location.search;
+const mine = new Set();
+let paintTo = null;  // true = marking free, false = clearing, null = not dragging
+
+const label = slot => slot.replace("T", " ");
+
+function build(table, slots, setup) {
+  table.replaceChildren();
+  const days = [...new Set(slots.map(s => s.slice(0, 10)))];
+  const times = [...new Set(slots.map(s => s.slice(11)))].sort();
+  const head = table.insertRow();
+  head.appendChild(document.createElement("th"));
+  for (const day of days) {
+    const th = document.createElement("th");
+    th.textContent = new Date(day + "T12:00").toLocaleDateString(undefined,
+      {weekday: "short", month: "short", day: "numeric"});
+    head.appendChild(th);
+  }
+  for (const time of times) {
+    const row = table.insertRow();
+    const th = document.createElement("th");
+    th.textContent = time;
+    row.appendChild(th);
+    for (const day of days) {
+      const td = row.insertCell();
+      td.dataset.slot = day + "T" + time;
+      td.tabIndex = 0;
+      setup(td);
+    }
+  }
+}
+
+function setCell(td, on) {
+  if (on) mine.add(td.dataset.slot); else mine.delete(td.dataset.slot);
+  td.classList.toggle("on", on);
+  td.setAttribute("aria-pressed", on);
+}
+
+async function load() {
+  const res = await fetch(api);
+  if (!res.ok) { $("title").textContent = "This link is not valid."; return; }
+  const data = await res.json();
+  $("title").textContent = data.name;
+  mine.clear();
+  data.mine.forEach(s => mine.add(s));
+
+  build($("mine"), data.slots, td => {
+    td.setAttribute("role", "button");
+    td.setAttribute("aria-label", label(td.dataset.slot));
+    setCell(td, mine.has(td.dataset.slot));
+  });
+
+  const most = Math.max(1, ...Object.values(data.group).map(names => names.length));
+  build($("group"), data.slots, td => {
+    const names = data.group[td.dataset.slot] || [];
+    td.style.background = `rgba(46, 125, 50, ${names.length / most})`;
+    td.setAttribute("aria-label", `${label(td.dataset.slot)}: ${names.length} free`);
+    td.onclick = td.onfocus = () => {
+      $("who").textContent = `${label(td.dataset.slot)}: ${names.join(", ") || "no one"}`;
+    };
+  });
+
+  $("stale").textContent = data.stale.length
+    ? `Calendar could not be checked for: ${data.stale.join(", ")}. Their times may be out of date.` : "";
+  renderCalendar(data.calendar);
+}
+
+function renderCalendar(calendar) {
+  const p = $("cal");
+  p.replaceChildren();
+  if (!calendar) return;
+  if (calendar.connected) {
+    p.textContent = "Google Calendar is connected. New polls are filled in for you automatically. " +
+      "If you change this grid and press Save, your version is kept for this poll. " +
+      "To disconnect, run /calendar disconnect in Slack. ";
+    const r = document.createElement("a");
+    r.href = calendar.url;
+    r.textContent = "Reconnect Google Calendar";
+    p.append(r);
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = calendar.url;
+  a.textContent = "Connect Google Calendar";
+  p.append(a, " to have this filled in automatically from now on. " +
+    "The bot only sees when you are busy, never what your events are.");
+}
+
+$("mine").addEventListener("pointerdown", e => {
+  const td = e.target.closest("td");
+  if (!td) return;
+  paintTo = !mine.has(td.dataset.slot);
+  setCell(td, paintTo);
+  e.preventDefault();
+});
+$("mine").addEventListener("pointermove", e => {
+  if (paintTo === null) return;
+  // On touch the event target stays on the first cell, so look up what is under the finger.
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  const td = under && under.closest("#mine td");
+  if (td) setCell(td, paintTo);
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  window.addEventListener(type, () => { paintTo = null; });
+}
+$("mine").addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.dataset.slot) {
+    e.preventDefault();
+    setCell(e.target, !mine.has(e.target.dataset.slot));
+  }
+});
+
+$("save").onclick = async () => {
+  $("status").textContent = "Saving…";
+  try {
+    const res = await fetch(api, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({slots: [...mine]}),
+    });
+    if (!res.ok) throw new Error();
+    $("status").textContent = "Saved.";
+    try { await load(); } catch {
+      $("status").textContent += " Reload the page to see the latest group view.";
+    }
+  } catch {
+    $("status").textContent = "Not saved, please try again.";
+  }
+};
+
+load();
+</script>
+</body>
+</html>

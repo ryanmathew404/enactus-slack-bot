@@ -1,0 +1,10 @@
+# Secrets go in Railway's Variables tab, never in the upload.
+.env
+tokens.json
+*service-account*.json
+.venv/
+.superpowers/
+.omc/
+__pycache__/
+.pytest_cache/
+.env.enactus

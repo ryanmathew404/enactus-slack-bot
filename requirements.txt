@@ -1,0 +1,7 @@
+slack-bolt>=1.18
+gspread>=6.0
+flask>=3.0
+requests>=2.31
+python-dotenv>=1.0
+tzdata
+pytest>=8.0
